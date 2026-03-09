@@ -83,6 +83,11 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 
 	id<MTLCommandQueue> device_queue = nil;
 	id<MTLCaptureScope> device_scope = nil;
+#ifdef __OBJC__
+	id<MTLResidencySet> residency_set API_AVAILABLE(macos(15.0), ios(18.0), tvos(18.0)) = nil;
+#else
+	void *residency_set = nullptr;
+#endif
 
 	String pipeline_cache_id;
 

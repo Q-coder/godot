@@ -79,17 +79,17 @@ def configure(env: "SConsEnvironment"):
 
     # CPU architecture.
     if env["arch"] == "arm64":
-        print("Building for macOS 11.0+.")
-        env.Append(ASFLAGS=["-arch", "arm64", "-mmacosx-version-min=11.0"])
-        env.Append(CCFLAGS=["-arch", "arm64", "-mmacosx-version-min=11.0"])
-        env.Append(LINKFLAGS=["-arch", "arm64", "-mmacosx-version-min=11.0"])
+        print("Building for macOS 14.0+ (Apple M4 Max optimized).")
+        env.Append(ASFLAGS=["-arch", "arm64", "-mmacosx-version-min=14.0"])
+        env.Append(CCFLAGS=["-arch", "arm64", "-mmacosx-version-min=14.0", "-mcpu=apple-m4"])
+        env.Append(LINKFLAGS=["-arch", "arm64", "-mmacosx-version-min=14.0"])
     elif env["arch"] == "x86_64":
         print("Building for macOS 10.13+.")
         env.Append(ASFLAGS=["-arch", "x86_64", "-mmacosx-version-min=10.13"])
         env.Append(CCFLAGS=["-arch", "x86_64", "-mmacosx-version-min=10.13"])
         env.Append(LINKFLAGS=["-arch", "x86_64", "-mmacosx-version-min=10.13"])
 
-    env.Append(CCFLAGS=["-ffp-contract=off"])
+    env.Append(CCFLAGS=["-ffp-contract=fast"])
     env.Append(CCFLAGS=["-fobjc-arc"])
 
     cc_version = get_compiler_version(env)
@@ -139,8 +139,8 @@ def configure(env: "SConsEnvironment"):
 
     # LTO
 
-    if env["lto"] == "auto":  # LTO benefits for macOS (size, performance) haven't been clearly established yet.
-        env["lto"] = "none"
+    if env["lto"] == "auto":  # ThinLTO provides measurable gains on Apple Silicon (M4 Max).
+        env["lto"] = "thin"
 
     if env["lto"] != "none":
         if env["lto"] == "thin":

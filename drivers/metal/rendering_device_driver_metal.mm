@@ -128,6 +128,16 @@ RDD::BufferID RenderingDeviceDriverMetal::buffer_create(uint64_t p_size, BitFiel
 	id<MTLBuffer> obj = [device newBufferWithLength:p_size options:options];
 	ERR_FAIL_NULL_V_MSG(obj, BufferID(), "Can't create buffer of size: " + itos(p_size));
 
+	// Commit GPU-allocated buffers to the residency set for pre-paging.
+	if (p_allocation_type == MEMORY_ALLOCATION_TYPE_GPU) {
+		if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
+			if (residency_set != nil) {
+				[residency_set addAllocation:obj];
+				[residency_set commit];
+			}
+		}
+	}
+
 	BufferInfo *buf_info;
 	if (p_usage.has_flag(BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
 		MetalBufferDynamicInfo *dyn_buffer = memnew(MetalBufferDynamicInfo);
@@ -152,6 +162,16 @@ bool RenderingDeviceDriverMetal::buffer_set_texel_format(BufferID p_buffer, Data
 
 void RenderingDeviceDriverMetal::buffer_free(BufferID p_buffer) {
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
+
+	if (buf_info->metal_buffer.storageMode == MTLStorageModePrivate) {
+		if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
+			if (residency_set != nil) {
+				[residency_set removeAllocation:buf_info->metal_buffer];
+				[residency_set commit];
+			}
+		}
+	}
+
 	buf_info->metal_buffer = nil; // Tell ARC to release.
 
 	if (buf_info->is_dynamic()) {
@@ -339,16 +359,15 @@ RDD::TextureID RenderingDeviceDriverMetal::texture_create(const TextureFormat &p
 		options = MTLResourceStorageModeMemoryless | MTLResourceHazardTrackingModeTracked;
 		desc.storageMode = MTLStorageModeMemoryless;
 	} else {
-		options = MTLResourceCPUCacheModeDefaultCache | MTLResourceHazardTrackingModeTracked;
 		if (p_format.usage_bits & TEXTURE_USAGE_CPU_READ_BIT) {
-			options |= MTLResourceStorageModeShared;
+			options = MTLResourceCPUCacheModeDefaultCache | MTLResourceHazardTrackingModeTracked | MTLResourceStorageModeShared;
 			// The user has indicated they want to read from the texture on the CPU,
 			// so we'll see if we can use a linear format.
 			// A linear format is a texture that is backed by a buffer,
 			// which allows for CPU access to the texture data via a pointer.
 			is_linear = is_valid_linear(p_format);
 		} else {
-			options |= MTLResourceStorageModePrivate;
+			options = MTLResourceCPUCacheModeDefaultCache | MTLResourceHazardTrackingModeTracked | MTLResourceStorageModePrivate;
 		}
 	}
 	desc.resourceOptions = options;
@@ -417,6 +436,16 @@ RDD::TextureID RenderingDeviceDriverMetal::texture_create(const TextureFormat &p
 		obj = [device newTextureWithDescriptor:desc];
 	}
 	ERR_FAIL_NULL_V_MSG(obj, TextureID(), "Unable to create texture.");
+
+	// Commit GPU-private textures to the residency set for pre-paging.
+	if (!(p_format.usage_bits & TEXTURE_USAGE_CPU_READ_BIT) && !(p_format.usage_bits & TEXTURE_USAGE_TRANSIENT_BIT)) {
+		if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
+			if (residency_set != nil) {
+				[residency_set addAllocation:obj];
+				[residency_set commit];
+			}
+		}
+	}
 
 	return rid::make(obj);
 }
@@ -553,6 +582,15 @@ RDD::TextureID RenderingDeviceDriverMetal::texture_create_shared_from_slice(Text
 }
 
 void RenderingDeviceDriverMetal::texture_free(TextureID p_texture) {
+	if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
+		if (residency_set != nil) {
+			id<MTLTexture> __unsafe_unretained obj = rid::get(p_texture);
+			if (obj.storageMode == MTLStorageModePrivate) {
+				[residency_set removeAllocation:obj];
+				[residency_set commit];
+			}
+		}
+	}
 	rid::release(p_texture);
 }
 
@@ -2662,6 +2700,21 @@ Error RenderingDeviceDriverMetal::_create_device() {
 	device_scope = [MTLCaptureManager.sharedCaptureManager newCaptureScopeWithCommandQueue:device_queue];
 	device_scope.label = @"Godot Frame";
 	[device_scope beginScope]; // Allow Xcode to capture the first frame, if desired.
+
+	// Create a residency set to pre-commit GPU resources, reducing page faults
+	// during intensive resource allocation (e.g., terrain tile streaming).
+	if (@available(macOS 15.0, iOS 18.0, tvOS 18.0, *)) {
+		MTLResidencySetDescriptor *desc = [MTLResidencySetDescriptor new];
+		desc.label = @"Godot Residency Set";
+		desc.initialCapacity = 256;
+		NSError *error = nil;
+		residency_set = [device newResidencySetWithDescriptor:desc error:&error];
+		if (error != nil) {
+			print_verbose(vformat("Metal: Failed to create residency set: %s", error.localizedDescription.UTF8String));
+		} else {
+			[residency_set requestResidency];
+		}
+	}
 
 	resource_cache = std::make_unique<MDResourceCache>(this);
 
